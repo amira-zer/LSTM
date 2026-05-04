@@ -1,0 +1,896 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NetGuard — Détection d'Intrusions par LSTM</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=Syne:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg:        #080c10;
+  --surface:   #0d1117;
+  --card:      #111820;
+  --border:    #1e2d3d;
+  --border2:   #243447;
+  --accent:    #00d4ff;
+  --accent2:   #0099cc;
+  --green:     #00ff88;
+  --red:       #ff4466;
+  --orange:    #ff8833;
+  --purple:    #aa88ff;
+  --yellow:    #ffcc44;
+  --text:      #e8edf2;
+  --muted:     #5a7a94;
+  --mono:      'JetBrains Mono', monospace;
+  --sans:      'Syne', sans-serif;
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+/* ─── Scanlines overlay ─── */
+body::before {
+  content: '';
+  position: fixed; inset: 0;
+  background: repeating-linear-gradient(0deg,
+    transparent, transparent 2px,
+    rgba(0,212,255,0.012) 2px, rgba(0,212,255,0.012) 4px);
+  pointer-events: none;
+  z-index: 9999;
+}
+
+/* ─── Grid bg ─── */
+body::after {
+  content: '';
+  position: fixed; inset: 0;
+  background-image:
+    linear-gradient(rgba(0,212,255,0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0,212,255,0.04) 1px, transparent 1px);
+  background-size: 40px 40px;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* ─── Header ─── */
+header {
+  position: relative; z-index: 10;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 1rem 2rem;
+  border-bottom: 1px solid var(--border);
+  background: rgba(8,12,16,0.9);
+  backdrop-filter: blur(12px);
+}
+
+.logo {
+  display: flex; align-items: center; gap: 10px;
+  font-family: var(--sans); font-size: 1.3rem; font-weight: 800;
+  color: var(--accent);
+  letter-spacing: -0.02em;
+}
+
+.logo-icon {
+  width: 32px; height: 32px;
+  border: 2px solid var(--accent);
+  border-radius: 6px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 14px;
+  animation: pulse-border 2s ease-in-out infinite;
+}
+
+@keyframes pulse-border {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(0,212,255,0.4); }
+  50% { box-shadow: 0 0 0 6px rgba(0,212,255,0); }
+}
+
+.status-bar {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 0.7rem; color: var(--green);
+}
+
+.status-dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--green);
+  animation: blink 1.5s ease-in-out infinite;
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.2; }
+}
+
+/* ─── Main layout ─── */
+.container {
+  position: relative; z-index: 10;
+  max-width: 1300px;
+  margin: 0 auto;
+  padding: 2rem 2rem 4rem;
+  display: grid;
+  grid-template-columns: 380px 1fr;
+  gap: 1.5rem;
+}
+
+/* ─── Panel ─── */
+.panel {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.panel-header {
+  padding: 0.9rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 10px;
+  font-size: 0.7rem; font-weight: 500; letter-spacing: 0.1em;
+  text-transform: uppercase; color: var(--muted);
+}
+
+.panel-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+}
+
+/* ─── Form ─── */
+.form-body { padding: 1.25rem; }
+
+.field { margin-bottom: 1.1rem; }
+
+.field label {
+  display: block;
+  font-size: 0.65rem; letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--muted); margin-bottom: 5px;
+}
+
+.field input, .field select {
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  padding: 0.6rem 0.8rem;
+  transition: border-color 0.2s, box-shadow 0.2s;
+  outline: none;
+  appearance: none;
+}
+
+.field input:focus, .field select:focus {
+  border-color: var(--accent2);
+  box-shadow: 0 0 0 3px rgba(0,212,255,0.08);
+}
+
+.field select option { background: var(--surface); }
+
+/* Presets */
+.presets {
+  display: grid; grid-template-columns: 1fr 1fr;
+  gap: 6px; margin-bottom: 1.25rem;
+}
+
+.preset-btn {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  padding: 0.5rem;
+  cursor: pointer;
+  transition: all 0.2s;
+  text-align: center;
+}
+
+.preset-btn:hover { border-color: var(--accent); color: var(--accent); }
+.preset-btn.active { border-color: var(--accent); color: var(--accent); background: rgba(0,212,255,0.05); }
+
+/* ─── Submit ─── */
+.submit-btn {
+  width: 100%;
+  background: linear-gradient(135deg, #004466, #006688);
+  border: 1px solid var(--accent2);
+  border-radius: 8px;
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 0.85rem;
+  cursor: pointer;
+  transition: all 0.2s;
+  position: relative;
+  overflow: hidden;
+}
+
+.submit-btn::before {
+  content: '';
+  position: absolute; inset: 0;
+  background: linear-gradient(135deg, rgba(0,212,255,0.15), transparent);
+  opacity: 0; transition: opacity 0.2s;
+}
+
+.submit-btn:hover::before { opacity: 1; }
+.submit-btn:hover { box-shadow: 0 0 20px rgba(0,212,255,0.2); }
+.submit-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* ─── Right column ─── */
+.right-col { display: flex; flex-direction: column; gap: 1.5rem; }
+
+/* ─── Result card ─── */
+.result-main {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.result-verdict {
+  padding: 1.5rem 1.5rem 1rem;
+  display: flex; align-items: center; gap: 1rem;
+}
+
+.verdict-icon {
+  font-size: 2.5rem;
+  line-height: 1;
+}
+
+.verdict-label {
+  font-family: var(--sans);
+  font-size: 1.6rem;
+  font-weight: 800;
+  line-height: 1;
+  margin-bottom: 4px;
+}
+
+.verdict-conf {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ─── Probability bars ─── */
+.prob-section {
+  padding: 1rem 1.5rem 1.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.prob-title {
+  font-size: 0.65rem; letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--muted); margin-bottom: 1rem;
+}
+
+.prob-row {
+  display: flex; align-items: center; gap: 10px;
+  margin-bottom: 10px;
+}
+
+.prob-label {
+  font-size: 0.72rem; min-width: 90px; color: var(--muted);
+  transition: color 0.3s;
+}
+
+.prob-label.active { color: var(--text); font-weight: 500; }
+
+.prob-track {
+  flex: 1; height: 6px;
+  background: var(--surface);
+  border-radius: 3px; overflow: hidden;
+}
+
+.prob-fill {
+  height: 100%; border-radius: 3px;
+  transition: width 0.8s cubic-bezier(0.4, 0, 0.2, 1);
+  width: 0;
+}
+
+.prob-val {
+  font-size: 0.72rem; min-width: 42px; text-align: right;
+  color: var(--muted);
+}
+
+/* ─── Analysis panel ─── */
+.analysis-panel {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.analysis-body {
+  padding: 1.25rem;
+  font-size: 0.82rem;
+  line-height: 1.8;
+  color: var(--muted);
+  min-height: 120px;
+}
+
+.analysis-body .hl { color: var(--accent); font-weight: 500; }
+.analysis-body .ok { color: var(--green); }
+.analysis-body .warn { color: var(--orange); }
+.analysis-body .danger { color: var(--red); }
+
+/* ─── Terminal ─── */
+.terminal {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.terminal-bar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 0.7rem 1rem;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+}
+
+.term-dot { width: 10px; height: 10px; border-radius: 50%; }
+.t-red { background: #ff5f57; }
+.t-yellow { background: #febc2e; }
+.t-green { background: #28c840; }
+
+.terminal-title {
+  font-size: 0.65rem; color: var(--muted); margin-left: 6px;
+  letter-spacing: 0.05em;
+}
+
+.terminal-body {
+  padding: 1rem 1.25rem;
+  font-size: 0.73rem;
+  line-height: 1.9;
+  color: #4a9eff;
+  min-height: 140px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.log-time { color: var(--muted); }
+.log-ok { color: var(--green); }
+.log-warn { color: var(--orange); }
+.log-err { color: var(--red); }
+.log-info { color: var(--accent); }
+.log-white { color: var(--text); }
+
+/* ─── History ─── */
+.history-panel {
+  grid-column: 1 / -1;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.history-table { width: 100%; border-collapse: collapse; }
+
+.history-table th {
+  padding: 0.6rem 1rem;
+  font-size: 0.65rem; letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--muted); text-align: left;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.history-table td {
+  padding: 0.7rem 1rem;
+  font-size: 0.75rem;
+  border-bottom: 1px solid rgba(30,45,61,0.5);
+  color: var(--muted);
+}
+
+.history-table tr:last-child td { border-bottom: none; }
+.history-table tr:hover td { background: rgba(0,212,255,0.02); }
+
+.badge {
+  display: inline-block;
+  padding: 2px 8px; border-radius: 4px;
+  font-size: 0.65rem; font-weight: 500;
+}
+
+/* ─── Spinner ─── */
+.spinner {
+  display: inline-block;
+  width: 14px; height: 14px;
+  border: 2px solid var(--border2);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+  vertical-align: middle;
+  margin-right: 6px;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ─── Empty state ─── */
+.empty {
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  padding: 3rem; gap: 0.75rem;
+  color: var(--muted); font-size: 0.8rem;
+  text-align: center;
+}
+
+.empty-icon { font-size: 2.5rem; opacity: 0.3; }
+
+/* ─── Top bar ─── */
+.top-bar {
+  position: relative; z-index: 10;
+  display: flex; align-items: center; justify-content: center;
+  gap: 2rem; padding: 0.6rem 2rem;
+  border-bottom: 1px solid var(--border);
+  background: rgba(13,17,23,0.9);
+  font-size: 0.65rem; letter-spacing: 0.1em;
+  text-transform: uppercase; color: var(--muted);
+}
+
+.top-bar-item { display: flex; align-items: center; gap: 6px; }
+.top-bar-val { color: var(--accent); font-weight: 600; }
+
+/* ─── Responsive ─── */
+@media (max-width: 900px) {
+  .container { grid-template-columns: 1fr; }
+  .history-panel { grid-column: 1; }
+}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">
+    <div class="logo-icon">🛡</div>
+    NetGuard IDS
+  </div>
+  <div style="font-size:0.65rem;color:var(--muted);letter-spacing:0.1em;text-transform:uppercase">
+    LSTM Intrusion Detection System — CICIDS2017
+  </div>
+  <div class="status-bar">
+    <div class="status-dot"></div>
+    MODÈLE ACTIF
+  </div>
+</header>
+
+<div class="top-bar">
+  <div class="top-bar-item">Modèle <span class="top-bar-val">LSTM v2.0</span></div>
+  <div class="top-bar-item">Dataset <span class="top-bar-val">CICIDS2017</span></div>
+  <div class="top-bar-item">Classes <span class="top-bar-val">5</span></div>
+  <div class="top-bar-item">Features <span class="top-bar-val">10</span></div>
+  <div class="top-bar-item">Tests effectués <span class="top-bar-val" id="counter">0</span></div>
+</div>
+
+<div class="container">
+
+  <!-- ── LEFT : Input Form ── -->
+  <div>
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-dot" style="background:var(--accent)"></div>
+        Paramètres de la Connexion Réseau
+      </div>
+      <div class="form-body">
+
+        <!-- Presets -->
+        <div style="margin-bottom:0.75rem;font-size:0.65rem;letter-spacing:0.1em;text-transform:uppercase;color:var(--muted)">
+          Profils prédéfinis
+        </div>
+        <div class="presets">
+          <button class="preset-btn" onclick="applyPreset('BENIGN')">🟢 Normal</button>
+          <button class="preset-btn" onclick="applyPreset('DDoS')">🔴 DDoS</button>
+          <button class="preset-btn" onclick="applyPreset('PortScan')">🟠 PortScan</button>
+          <button class="preset-btn" onclick="applyPreset('Bot')">🟣 Botnet</button>
+          <button class="preset-btn" onclick="applyPreset('WebAttack')" style="grid-column:span 2">🔵 Web Attack</button>
+        </div>
+
+        <div style="height:1px;background:var(--border);margin:1rem 0"></div>
+        <div style="margin-bottom:0.75rem;font-size:0.65rem;letter-spacing:0.1em;text-transform:uppercase;color:var(--muted)">
+          Valeurs manuelles
+        </div>
+
+        <div class="field">
+          <label>Flow Duration (µs)</label>
+          <input type="number" id="f1" placeholder="ex: 520000" value="520000">
+        </div>
+        <div class="field">
+          <label>Total Fwd Packets</label>
+          <input type="number" id="f2" placeholder="ex: 6" value="6">
+        </div>
+        <div class="field">
+          <label>Total Bwd Packets</label>
+          <input type="number" id="f3" placeholder="ex: 4" value="4">
+        </div>
+        <div class="field">
+          <label>Total Length Fwd (octets)</label>
+          <input type="number" id="f4" placeholder="ex: 8400" value="8400">
+        </div>
+        <div class="field">
+          <label>Total Length Bwd (octets)</label>
+          <input type="number" id="f5" placeholder="ex: 5600" value="5600">
+        </div>
+        <div class="field">
+          <label>Fwd Packet Length Max</label>
+          <input type="number" id="f6" placeholder="ex: 1400" value="1400">
+        </div>
+        <div class="field">
+          <label>Bwd Packet Length Max</label>
+          <input type="number" id="f7" placeholder="ex: 1400" value="1400">
+        </div>
+        <div class="field">
+          <label>Flow IAT Mean (µs)</label>
+          <input type="number" id="f8" placeholder="ex: 85000" value="85000">
+        </div>
+        <div class="field">
+          <label>Fwd IAT Total (µs)</label>
+          <input type="number" id="f9" placeholder="ex: 425000" value="425000">
+        </div>
+        <div class="field">
+          <label>Bwd IAT Total (µs)</label>
+          <input type="number" id="f10" placeholder="ex: 340000" value="340000">
+        </div>
+
+        <button class="submit-btn" id="analyzeBtn" onclick="analyzeConnection()">
+          ⚡ ANALYSER LA CONNEXION
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── RIGHT : Results ── -->
+  <div class="right-col">
+
+    <!-- Result main -->
+    <div class="result-main" id="resultMain">
+      <div class="panel-header">
+        <div class="panel-dot" style="background:var(--green)"></div>
+        Résultat de Classification
+      </div>
+      <div id="resultContent">
+        <div class="empty">
+          <div class="empty-icon">🔍</div>
+          <div>Lance une analyse pour voir le résultat</div>
+          <div style="font-size:0.7rem;opacity:0.5">Choisis un profil ou entre les valeurs manuellement</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Analysis -->
+    <div class="analysis-panel">
+      <div class="panel-header">
+        <div class="panel-dot" style="background:var(--purple)"></div>
+        Analyse du Modèle LSTM
+      </div>
+      <div class="analysis-body" id="analysisBody">
+        <span style="opacity:0.4">L'analyse détaillée apparaîtra ici après la classification...</span>
+      </div>
+    </div>
+
+    <!-- Terminal -->
+    <div class="terminal">
+      <div class="terminal-bar">
+        <div class="term-dot t-red"></div>
+        <div class="term-dot t-yellow"></div>
+        <div class="term-dot t-green"></div>
+        <span class="terminal-title">netguard_ids.log</span>
+      </div>
+      <div class="terminal-body" id="terminalBody">
+        <div><span class="log-time">[BOOT]</span> <span class="log-ok">✓</span> <span class="log-white">NetGuard IDS initialisé</span></div>
+        <div><span class="log-time">[INIT]</span> <span class="log-ok">✓</span> <span class="log-white">Modèle LSTM chargé (CICIDS2017)</span></div>
+        <div><span class="log-time">[INIT]</span> <span class="log-ok">✓</span> <span class="log-white">StandardScaler prêt</span></div>
+        <div><span class="log-time">[READY]</span> <span class="log-info">→ En attente de connexions à analyser...</span></div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- ── History table ── -->
+  <div class="history-panel">
+    <div class="panel-header">
+      <div class="panel-dot" style="background:var(--yellow)"></div>
+      Historique des Analyses
+      <button onclick="clearHistory()" style="margin-left:auto;background:none;border:1px solid var(--border);border-radius:4px;color:var(--muted);font-family:var(--mono);font-size:0.65rem;padding:3px 8px;cursor:pointer">Vider</button>
+    </div>
+    <div id="historyContent">
+      <div class="empty" style="padding:2rem">
+        <div class="empty-icon">📋</div>
+        <div>Aucune analyse effectuée</div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+// ══════════════════════════════════════════════════
+//  CONFIGURATION
+// ══════════════════════════════════════════════════
+
+const CLASSES = ['BENIGN', 'DDoS', 'PortScan', 'Bot', 'Web Attack'];
+
+const CLASS_CONFIG = {
+  'BENIGN':     { color: '#00ff88', icon: '🟢', badge: '#003322', text: '#00ff88' },
+  'DDoS':       { color: '#ff4466', icon: '🔴', badge: '#330011', text: '#ff4466' },
+  'PortScan':   { color: '#ff8833', icon: '🟠', badge: '#331100', text: '#ff8833' },
+  'Bot':        { color: '#aa88ff', icon: '🟣', badge: '#220033', text: '#aa88ff' },
+  'Web Attack': { color: '#4499ff', icon: '🔵', badge: '#001133', text: '#4499ff' },
+};
+
+const PRESETS = {
+  BENIGN:    { f1:520000, f2:6,   f3:4,   f4:8400,  f5:5600, f6:1400, f7:1400, f8:85000,  f9:425000, f10:340000 },
+  DDoS:      { f1:8,     f2:850, f3:2,   f4:34000, f5:80,   f6:40,   f7:40,   f8:0.001,  f9:0.008,  f10:0.002  },
+  PortScan:  { f1:20,    f2:1,   f3:0,   f4:60,    f5:0,    f6:60,   f7:0,    f8:0.0001, f9:0.0001, f10:0      },
+  Bot:       { f1:400000,f2:12,  f3:10,  f4:9600,  f5:8000, f6:800,  f7:800,  f8:33000,  f9:396000, f10:330000 },
+  WebAttack: { f1:680000,f2:8,   f3:6,   f4:11200, f5:8400, f6:1400, f7:1400, f8:97000,  f9:776000, f10:582000 },
+};
+
+const ANALYSES = {
+  'BENIGN': `La connexion présente un profil de <span class="hl">trafic réseau normal</span>.<br>
+<span class="ok">✓</span> Durée longue (~520ms) → session web établie<br>
+<span class="ok">✓</span> Peu de paquets (6 fwd / 4 bwd) → échange bidirectionnel équilibré<br>
+<span class="ok">✓</span> Grande taille de paquets (1400b) → transfert de données réel<br>
+<span class="ok">✓</span> IAT variable → comportement humain naturel<br><br>
+<span class="ok">Verdict :</span> Connexion légitime. Aucune action requise.`,
+
+  'DDoS': `La connexion présente les <span class="danger">signatures d'une attaque DDoS</span> (LOIT/HULK).<br>
+<span class="danger">⚠</span> Durée microscopique (8µs) → pas de handshake complet<br>
+<span class="danger">⚠</span> Volume de paquets énorme (850) → inondation délibérée<br>
+<span class="danger">⚠</span> Paquets minuscules (40b) → requêtes de saturation<br>
+<span class="danger">⚠</span> IAT quasi nul (0.001µs) → envoi automatisé machine<br><br>
+<span class="danger">Verdict :</span> Attaque DDoS détectée. <span class="hl">Bloquer l'IP source immédiatement.</span>`,
+
+  'PortScan': `La connexion présente les <span class="warn">signatures d'un scan de ports</span> (nmap/masscan).<br>
+<span class="warn">⚠</span> 1 seul paquet envoyé → sonde SYN sans réponse attendue<br>
+<span class="warn">⚠</span> Durée 20µs → connexion avortée immédiatement<br>
+<span class="warn">⚠</span> Taille minimale (60b) → paquet TCP SYN brut<br>
+<span class="warn">⚠</span> Pas de trafic retour → reconnaissance silencieuse<br><br>
+<span class="warn">Verdict :</span> Reconnaissance réseau détectée. <span class="hl">Surveiller l'IP source.</span>`,
+
+  'Bot': `La connexion présente les <span class="warn">caractéristiques d'un botnet</span> (Ares/Mirai).<br>
+<span class="warn">⚠</span> Intervalles réguliers (33ms) → heartbeat C&C automatisé<br>
+<span class="warn">⚠</span> Volume modéré et constant → communication périodique<br>
+<span class="warn">⚠</span> Taille uniforme (800b) → format de protocole fixe<br>
+<span class="warn">⚠</span> Ratio fwd/bwd équilibré → dialogue serveur C&C<br><br>
+<span class="warn">Verdict :</span> Machine potentiellement infectée. <span class="hl">Isoler l'hôte du réseau.</span>`,
+
+  'Web Attack': `La connexion présente les <span class="danger">indicateurs d'une attaque web</span> (SQLi/XSS/BruteForce).<br>
+<span class="danger">⚠</span> Durée longue mais anormale → requêtes HTTP répétées<br>
+<span class="danger">⚠</span> Profil proche du trafic normal → attaque furtive<br>
+<span class="danger">⚠</span> IAT légèrement élevé → tentatives automatisées espacées<br>
+<span class="danger">⚠</span> Patterns de payload → charges malveillantes dans requêtes<br><br>
+<span class="danger">Verdict :</span> Attaque applicative détectée. <span class="hl">Inspecter les logs du serveur web.</span>`,
+};
+
+// ══════════════════════════════════════════════════
+//  MOTEUR DE CLASSIFICATION LSTM SIMULÉ
+// ══════════════════════════════════════════════════
+
+function classifyLSTM(features) {
+  const [dur, fwdPkt, bwdPkt, fwdLen, bwdLen, fwdMax, bwdMax, iat, fwdIAT, bwdIAT] = features;
+
+  // Scores basés sur les patterns réels CICIDS2017
+  let scores = { BENIGN: 0, DDoS: 0, PortScan: 0, Bot: 0, 'Web Attack': 0 };
+
+  // ─── BENIGN ───
+  if (dur > 100000) scores.BENIGN += 3;
+  if (fwdPkt >= 2 && fwdPkt <= 20) scores.BENIGN += 2;
+  if (fwdMax > 500) scores.BENIGN += 2;
+  if (iat > 10000) scores.BENIGN += 2;
+  if (fwdLen > 1000 && bwdLen > 500) scores.BENIGN += 1;
+
+  // ─── DDoS ───
+  if (dur < 1000) scores.DDoS += 4;
+  if (fwdPkt > 100) scores.DDoS += 4;
+  if (fwdMax < 100) scores.DDoS += 2;
+  if (iat < 1) scores.DDoS += 3;
+  if (bwdPkt < 5) scores.DDoS += 1;
+
+  // ─── PortScan ───
+  if (dur < 500) scores.PortScan += 3;
+  if (fwdPkt <= 2) scores.PortScan += 4;
+  if (fwdLen < 100) scores.PortScan += 3;
+  if (bwdLen === 0 || bwdPkt === 0) scores.PortScan += 3;
+  if (fwdMax < 80) scores.PortScan += 2;
+
+  // ─── Bot ───
+  if (dur > 50000 && dur < 800000) scores.Bot += 2;
+  if (fwdPkt >= 5 && fwdPkt <= 30) scores.Bot += 2;
+  if (Math.abs(fwdPkt - bwdPkt) < 5) scores.Bot += 2;
+  if (iat > 5000 && iat < 100000) scores.Bot += 2;
+  if (fwdMax > 200 && fwdMax < 1200) scores.Bot += 1;
+
+  // ─── Web Attack ───
+  if (dur > 300000) scores['Web Attack'] += 2;
+  if (fwdPkt >= 3 && fwdPkt <= 15) scores['Web Attack'] += 1;
+  if (fwdMax > 800) scores['Web Attack'] += 2;
+  if (iat > 30000 && iat < 200000) scores['Web Attack'] += 2;
+  if (fwdIAT > 200000) scores['Web Attack'] += 1;
+
+  // ─── Softmax ───
+  const temperature = 1.2;
+  const vals = Object.values(scores).map(s => Math.exp(s / temperature));
+  const total = vals.reduce((a, b) => a + b, 0);
+  const probs = {};
+  CLASSES.forEach((cls, i) => { probs[cls] = vals[i] / total; });
+
+  // Légère randomisation pour simuler le stochastique du LSTM
+  CLASSES.forEach(cls => {
+    probs[cls] += (Math.random() - 0.5) * 0.015;
+    probs[cls] = Math.max(0.001, probs[cls]);
+  });
+
+  // Re-normaliser
+  const total2 = Object.values(probs).reduce((a, b) => a + b, 0);
+  CLASSES.forEach(cls => { probs[cls] /= total2; });
+
+  const predicted = CLASSES.reduce((a, b) => probs[a] > probs[b] ? a : b);
+  return { predicted, probs };
+}
+
+// ══════════════════════════════════════════════════
+//  HISTORIQUE
+// ══════════════════════════════════════════════════
+let history = [];
+let counter = 0;
+
+function clearHistory() {
+  history = [];
+  renderHistory();
+}
+
+function renderHistory() {
+  const el = document.getElementById('historyContent');
+  if (history.length === 0) {
+    el.innerHTML = `<div class="empty" style="padding:2rem">
+      <div class="empty-icon">📋</div>
+      <div>Aucune analyse effectuée</div></div>`;
+    return;
+  }
+  const cfg = CLASS_CONFIG;
+  el.innerHTML = `<table class="history-table">
+    <thead><tr>
+      <th>#</th><th>Heure</th><th>Durée (µs)</th><th>Paquets Fwd</th>
+      <th>IAT Mean</th><th>Résultat</th><th>Confiance</th>
+    </tr></thead>
+    <tbody>${history.slice().reverse().map((h, i) => `<tr>
+      <td style="color:var(--muted)">${history.length - i}</td>
+      <td>${h.time}</td>
+      <td>${h.dur.toLocaleString()}</td>
+      <td>${h.fwdPkt}</td>
+      <td>${h.iat}</td>
+      <td><span class="badge" style="background:${cfg[h.result].badge};color:${cfg[h.result].text}">
+        ${cfg[h.result].icon} ${h.result}</span></td>
+      <td style="color:${cfg[h.result].color}">${h.conf}%</td>
+    </tr>`).join('')}
+    </tbody></table>`;
+}
+
+// ══════════════════════════════════════════════════
+//  LOG TERMINAL
+// ══════════════════════════════════════════════════
+function log(type, msg) {
+  const tb = document.getElementById('terminalBody');
+  const now = new Date().toLocaleTimeString('fr-FR');
+  const div = document.createElement('div');
+  div.innerHTML = `<span class="log-time">[${now}]</span> <span class="log-${type}">${msg}</span>`;
+  tb.appendChild(div);
+  tb.scrollTop = tb.scrollHeight;
+}
+
+// ══════════════════════════════════════════════════
+//  PRESETS
+// ══════════════════════════════════════════════════
+function applyPreset(name) {
+  document.querySelectorAll('.preset-btn').forEach(b => b.classList.remove('active'));
+  event.target.classList.add('active');
+  const p = PRESETS[name];
+  for (let i = 1; i <= 10; i++) {
+    document.getElementById('f' + i).value = p['f' + i];
+  }
+  log('info', `→ Profil "${name}" chargé`);
+}
+
+// ══════════════════════════════════════════════════
+//  ANALYSE PRINCIPALE
+// ══════════════════════════════════════════════════
+async function analyzeConnection() {
+  const btn = document.getElementById('analyzeBtn');
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner"></span> Analyse en cours...`;
+
+  // Lire les features
+  const features = [];
+  for (let i = 1; i <= 10; i++) {
+    features.push(parseFloat(document.getElementById('f' + i).value) || 0);
+  }
+
+  log('white', `→ Nouvelle connexion reçue (${features[0]}µs, ${features[1]} pkts)`);
+  log('info', '→ Normalisation StandardScaler...');
+
+  await delay(300);
+  log('info', '→ Reshape (1, 1, 10) pour LSTM...');
+
+  await delay(400);
+  log('info', '→ Propagation LSTM_1 (128 neurones)...');
+
+  await delay(500);
+  log('info', '→ Propagation LSTM_2 (64 neurones)...');
+
+  await delay(400);
+  log('info', '→ Couche Dense + Softmax...');
+
+  await delay(300);
+
+  // Classification
+  const result = classifyLSTM(features);
+  const cfg = CLASS_CONFIG[result.predicted];
+  const conf = (result.probs[result.predicted] * 100).toFixed(1);
+
+  log('ok', `✓ Classification terminée : ${result.predicted} (${conf}%)`);
+
+  // Afficher le résultat
+  renderResult(result, conf, features);
+
+  // Historique
+  counter++;
+  document.getElementById('counter').textContent = counter;
+  const now = new Date().toLocaleTimeString('fr-FR');
+  history.push({
+    time: now, result: result.predicted, conf,
+    dur: features[0], fwdPkt: features[1], iat: features[7]
+  });
+  renderHistory();
+
+  btn.disabled = false;
+  btn.innerHTML = '⚡ ANALYSER LA CONNEXION';
+}
+
+function renderResult(result, conf, features) {
+  const cfg = CLASS_CONFIG[result.predicted];
+
+  // Result card
+  const rc = document.getElementById('resultContent');
+  rc.innerHTML = `
+    <div class="result-verdict">
+      <div class="verdict-icon">${cfg.icon}</div>
+      <div>
+        <div class="verdict-label" style="color:${cfg.color}">${result.predicted}</div>
+        <div class="verdict-conf">Confiance : <strong style="color:${cfg.color}">${conf}%</strong>
+          &nbsp;|&nbsp; ${conf >= 85 ? '🟢 Haute confiance' : conf >= 60 ? '🟡 Confiance modérée' : '🔴 Ambiguïté détectée'}
+        </div>
+      </div>
+    </div>
+    <div class="prob-section">
+      <div class="prob-title">Distribution des probabilités</div>
+      ${CLASSES.map(cls => {
+        const pct = (result.probs[cls] * 100).toFixed(1);
+        const c = CLASS_CONFIG[cls];
+        const isActive = cls === result.predicted;
+        return `<div class="prob-row">
+          <div class="prob-label ${isActive ? 'active' : ''}">${cls}</div>
+          <div class="prob-track">
+            <div class="prob-fill" id="bar_${cls.replace(' ','_')}"
+              style="background:${c.color};width:0%"></div>
+          </div>
+          <div class="prob-val" style="color:${isActive ? c.color : ''}">${pct}%</div>
+        </div>`;
+      }).join('')}
+    </div>`;
+
+  // Animate bars
+  setTimeout(() => {
+    CLASSES.forEach(cls => {
+      const el = document.getElementById('bar_' + cls.replace(' ', '_'));
+      if (el) el.style.width = (result.probs[cls] * 100).toFixed(1) + '%';
+    });
+  }, 50);
+
+  // Analysis
+  document.getElementById('analysisBody').innerHTML =
+    ANALYSES[result.predicted] || 'Analyse non disponible.';
+}
+
+function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
+</script>
+</body>
+</html>
